@@ -44,7 +44,7 @@ resource "grafana_rule_group" "demo_app" {
       model = jsonencode({
         refId   = "A"
         instant = true
-        expr    = "sum(rate(http_requests_total{status=~\"5..\"}[5m])) / sum(rate(http_requests_total[5m]))"
+        expr    = "sum(rate(http_server_duration_milliseconds_count{job=\"demo-app\", http_status_code=~\"5..\"}[5m])) / sum(rate(http_server_duration_milliseconds_count{job=\"demo-app\"}[5m]))"
       })
     }
 
