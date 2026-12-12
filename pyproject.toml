@@ -1,0 +1,47 @@
+[project]
+name = "kube-triage-agent"
+version = "0.1.0"
+description = "Autonomous Kubernetes incident triage agent with AI observability"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-ai-slim[anthropic,mcp]>=1.0",
+    "python-dotenv>=1.0",
+    "traceloop-sdk>=0.40",
+]
+
+[project.optional-dependencies]
+# Runtime deps of the FastAPI demo service (demo-app/)
+demo-app = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "opentelemetry-sdk>=1.27",
+    "opentelemetry-exporter-otlp-proto-http>=1.27",
+    "opentelemetry-instrumentation-fastapi>=0.48b0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "httpx>=0.27",
+    "ruff>=0.6",
+    "mypy>=1.11",
+    "pytest-asyncio>=1.5.0",
+    "fastmcp>=4.2.5",
+]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "SIM", "ANN"]
+
+[tool.mypy]
+python_version = "3.12"
+strict = true
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+pythonpath = ["demo-app", "."]
