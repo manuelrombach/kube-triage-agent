@@ -28,8 +28,15 @@ via /metrics, so do not assume Prometheus-client names such as http_requests_tot
 - HTTP metrics: http_server_duration_milliseconds_count with labels service_name="demo-app"
   and http_status_code (e.g. sum by (http_status_code) (rate(...)) for the 5xx ratio).
 - Logs: {service_name="demo-app"}; error lines carry error_type (e.g. ErrorSpike).
+- Kubernetes metrics (labels pod, container, namespace): kube_pod_container_status_restarts_total,
+  kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} (the direct OOM signal),
+  kube_pod_container_resource_limits{resource="memory"}, container_memory_working_set_bytes.
 If a metric query returns no series, call list_prometheus_metric_names with a regex to find
-the real name, then retry once. Do not guess repeatedly."""
+the real name, then retry once. Do not guess repeatedly.
+
+Pods restart, so an instant query shows the state after the last restart, not the failure.
+For restarts, OOM kills and memory, use range queries (queryType "range") over the incident
+window (e.g. last 1h) to see the peak before each kill."""
 
 
 class TriageReport(BaseModel):
