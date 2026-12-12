@@ -73,7 +73,12 @@ def fake_grafana(scenario: dict[str, Any], rec: Recorder) -> FastMCP:
     server = FastMCP("fake-grafana")
 
     @server.tool
-    def list_datasources(type: str | None = None) -> str:  # noqa: A002
+    def list_datasources(
+        type: str | None = None,  # noqa: A002
+        name: str | None = None,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> str:
         """List Grafana datasources, optionally filtered by type (prometheus, loki)."""
         return (
             '[{"uid":"prom","name":"grafanacloud-prom","type":"prometheus"},'
@@ -81,13 +86,29 @@ def fake_grafana(scenario: dict[str, Any], rec: Recorder) -> FastMCP:
         )
 
     @server.tool
-    def query_prometheus(datasourceUid: str, expr: str, startTime: str = "now") -> str:
-        """Run a PromQL instant query against a Prometheus datasource."""
+    def query_prometheus(
+        datasourceUid: str,
+        expr: str,
+        queryType: str | None = None,
+        startTime: str | None = None,
+        endTime: str | None = None,
+        stepSeconds: int | None = None,
+    ) -> str:
+        """Run a PromQL query (instant or range) against a Prometheus datasource."""
         rec.promql.append(expr)
         return _replay(scenario["prometheus"], expr)
 
     @server.tool
-    def query_loki_logs(datasourceUid: str, logql: str, limit: int = 100) -> str:
+    def query_loki_logs(
+        datasourceUid: str,
+        logql: str,
+        limit: int = 10,
+        direction: str | None = None,
+        startRfc3339: str | None = None,
+        endRfc3339: str | None = None,
+        queryType: str | None = None,
+        stepSeconds: int | None = None,
+    ) -> str:
         """Run a LogQL query against a Loki datasource and return log lines."""
         rec.logql.append(logql)
         return _replay(scenario["loki"], logql)
@@ -100,6 +121,37 @@ def fake_grafana(scenario: dict[str, Any], rec: Recorder) -> FastMCP:
         names = [m for m in KNOWN_METRICS if regex is None or re.search(regex, m)]
         start = (page - 1) * limit
         return json.dumps(names[start : start + limit])
+
+    @server.tool
+    def list_loki_label_names(
+        datasourceUid: str,
+        matcher: str | None = None,
+        startRfc3339: str | None = None,
+        endRfc3339: str | None = None,
+    ) -> str:
+        """List Loki label names (mirrors mcp-grafana)."""
+        return json.dumps(["service_name", "namespace", "pod", "level"])
+
+    @server.tool
+    def list_loki_label_values(
+        datasourceUid: str,
+        labelName: str,
+        matcher: str | None = None,
+        startRfc3339: str | None = None,
+        endRfc3339: str | None = None,
+    ) -> str:
+        """List values of a Loki label (mirrors mcp-grafana)."""
+        return json.dumps(["demo-app"] if labelName == "service_name" else [])
+
+    @server.tool
+    def alerting_rules_read(
+        operation: str,
+        states: list[str] | None = None,
+        search_rule_name: str | None = None,
+        rule_uid: str | None = None,
+    ) -> str:
+        """List/inspect alert rules (read-only; mirrors mcp-grafana)."""
+        return '[{"name":"demo-app high 5xx error rate","state":"firing","severity":"warning"}]'
 
     return server
 

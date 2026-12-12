@@ -87,3 +87,9 @@ def test_default_model_is_haiku(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test")
     a = build_agent(MCPToolset(fake_grafana))
     assert a.model.model_name == "claude-haiku-5-5"  # type: ignore[union-attr]
+
+
+def test_allowed_tools_are_read_only() -> None:
+    from agent.main import ALLOWED_TOOLS
+
+    assert not [t for t in ALLOWED_TOOLS if "write" in t or t.startswith(("create_", "update_"))]

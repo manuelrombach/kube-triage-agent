@@ -125,9 +125,39 @@ Tear down with `kind delete cluster --name kube-triage`. The script honours `DEM
 - The real agent and real LLM run against an in-process fake MCP server that exposes the same tool names as `mcp-grafana`, so runs are reproducible without a cluster.
 - Checks per scenario: the agent actually queried data; every executed PromQL/LogQL query is syntactically valid; root cause contains expected keywords; a Haiku judge scores diagnosis accuracy and fix quality (1–5, pass ≥ 4).
 
+## Results
+
+**Eval suite** (`uv run pytest evals/`): real Haiku agent, Haiku judge, six replayed scenarios. A scenario passes when the root cause contains an expected keyword and both judge scores are at least 4 of 5. Scores are diagnosis / fix, as seen in three runs with the current configuration (identical in every run unless noted):
+
+| Scenario | Diagnosis / fix | Result |
+|---|---|---|
+| oomkilled-after-rollout | 5 / 5 | pass |
+| http-500-db-pool-exhaustion | 5 / 4 | pass |
+| cpu-throttling | 5 / 4 | pass |
+| crashloopbackoff-bad-config | 5 / 5 | pass |
+| coredns-resolution-failures | 4 / 4 (once 3 / 3) | pass in 2 of 3 runs |
+| node-disk-pressure | 5 / 4 | pass |
+
+The three runs passed 6, 5 and 6 of 6. `coredns-resolution-failures` is the flaky scenario: it failed once, when the agent blamed an upstream resolver at 10.96.0.1 (the Kubernetes API service IP, so unsupported by the data) and skipped scaling or fixing CoreDNS. Elsewhere the 4s on fix quality are remediations the judge found generic or hedged. The diagnoses were correct in every other case. Treat the judge as a noisy signal, not a precise score.
+
+**Live runs** (kind cluster, Grafana Cloud):
+- `error-spike`: the agent identifies the 500s on `/work` and cites the matching Loki error lines (confidence 0.6–0.7).
+- `oom`: the agent identifies the `/oom` memory leak as the cause of the OOMKills and restarts, using the OOMKilled termination reason, the 256 MiB limit, restart counts and the app's `allocated_mb` logs (confidence 0.8). The memory peak before each kill is not measured directly, because Alloy scrapes cAdvisor at its default interval, which is longer than the ramp.
+
 ## Production trade-offs
 
 - **Context-window limits on large log volumes.** Raw logs do not fit in the context window (and cost tokens). The agent should aggregate server-side (`count_over_time`, `topk`, `| json | level="error"`), query narrow time windows and cap `limit`. Next step: truncate/sample tool results in the MCP layer and let the agent drill down iteratively instead of dumping logs.
 - **Read-only guardrails.** Triage needs no write access. Use a Grafana service account with the Viewer role, scoped to the needed datasources, and run `mcp-grafana` with write tools disabled. Remediation is only *recommended*, never executed; a human (or a separate, approval-gated workflow) acts on it.
-- **Cost vs. latency.** Default model is `claude-haiku-5-5` with a ~6 tool-call budget: a run costs well under a cent and finishes in seconds. Escalating to Sonnet for ambiguous incidents improves reasoning but costs more per run and adds latency; the token and latency panels in the dashboard make this trade-off measurable.
+- **Cost vs. latency.** Default model is `claude-haiku-5-5` with a ~6 tool-call budget. Before the tool allowlist, runs used 3–8 model requests and 130k–360k total tokens, roughly 1–4 cents at Haiku 5.5 list prices. The 83 MCP tool definitions sent with every request dominated that. The agent now exposes only seven read-only tools: alert-rule listing, datasource and metric-name discovery, Loki label discovery, and the Prometheus and Loki queries. Three live runs against a running error spike used 4–5 requests and 45k–62k total tokens. That is a small sample, so treat it as a range, not a benchmark. The allowlist is tuned to this demo; incidents that need traces or dashboards would require widening it, and prompt caching of the tool definitions is the next cost lever. Escalating to Sonnet would cost more per run; the token and latency panels in the dashboard make this trade-off measurable.
 - **Non-determinism.** LLM output varies between runs; evals use a score threshold rather than exact matches, and the judge model is itself an approximation – spot-check failures manually.
+
+## Limitations
+
+- **Local only.** kind, NodePort, a single replica, and no hardening. This is a demo of the pipeline, not a production deployment.
+- **Kubelet TLS.** The cAdvisor scrape skips certificate verification, because kind's kubelet uses a self-signed certificate.
+- **Peak memory.** Short memory ramps can fall between samples. OOM diagnosis relies on the OOMKilled reason and app logs.
+- **`/oom` is a real memory-eating endpoint.** It is capped by `OOM_CAP_MB` and should only run in a disposable demo cluster.
+- **Eval noise.** The judge is an LLM. Scores move between runs, and the fake Grafana server replays synthetic data.
+- **Cost.** Three measured runs after the tool allowlist used 45k–62k tokens. Dollar cost per run has not been verified against the $0.01 target (see Production trade-offs).
+- **Token scope.** The agent should use a Viewer-scoped Grafana service account. Verify the role of the token in `.env`.
+

@@ -9,12 +9,29 @@ from dotenv import load_dotenv
 from fastmcp.client import Client
 from fastmcp.client.transports import StdioTransport
 from pydantic import BaseModel, Field
-from pydantic_ai import Agent
+from pydantic_ai import Agent, RunContext
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.tools import ToolDefinition
+from pydantic_ai.toolsets import AbstractToolset
 
 from agent.telemetry import init_tracing, traced_tool_call, tracer
 
 DEFAULT_MODEL = "claude-haiku-5-5"  # cheap default, see CLAUDE.md cost guardrails
+
+# Read-only tools the triage loop needs: what fired, what data exists, metrics, logs.
+# mcp-grafana exposes ~80 tools; their definitions are sent with every model request, so
+# exposing all of them dominated the token cost.
+ALLOWED_TOOLS = frozenset(
+    {
+        "alerting_rules_read",  # which alert fired (read-only twin of alerting_rules_write)
+        "list_datasources",
+        "list_prometheus_metric_names",
+        "query_prometheus",
+        "list_loki_label_names",  # discover log labels instead of guessing a stream selector
+        "list_loki_label_values",
+        "query_loki_logs",
+    }
+)
 
 SYSTEM_PROMPT = """You are an SRE incident-triage agent for a Kubernetes cluster.
 Use the Grafana tools to investigate: find the Prometheus and Loki datasources, run PromQL
@@ -32,7 +49,17 @@ via /metrics, so do not assume Prometheus-client names such as http_requests_tot
   kube_pod_container_status_last_terminated_reason{reason="OOMKilled"} (the direct OOM signal),
   kube_pod_container_resource_limits{resource="memory"}, container_memory_working_set_bytes.
 If a metric query returns no series, call list_prometheus_metric_names with a regex to find
-the real name, then retry once. Do not guess repeatedly.
+the real name, then retry once. If a log query returns nothing, call list_loki_label_names /
+list_loki_label_values to find the real stream labels. Do not guess repeatedly.
+To see which alert fired, call alerting_rules_read with operation "list" and states ["firing"].
+
+Triage playbook (check in this order, stop when the evidence is clear):
+- Latency up but no 5xx and no restarts: check CPU throttling first
+  (container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total), then
+  connection-pool timeouts and slow downstream calls in the logs.
+- CrashLoopBackOff: read the exception in the last log lines (missing env/config is common).
+- Name-resolution errors: check CoreDNS errors and pod readiness.
+- Restarts or OOM: check the OOMKilled reason and the memory limit.
 
 Pods restart, so an instant query shows the state after the last restart, not the failure.
 For restarts, OOM kills and memory, use range queries (queryType "range") over the incident
@@ -57,13 +84,19 @@ def grafana_toolset() -> MCPToolset:
     return MCPToolset(Client(transport), process_tool_call=traced_tool_call)
 
 
-def build_agent(toolset: MCPToolset, model: str | None = None) -> Agent[None, TriageReport]:
+def _is_allowed(ctx: RunContext[None], tool_def: ToolDefinition) -> bool:
+    return tool_def.name in ALLOWED_TOOLS
+
+
+def build_agent(
+    toolset: AbstractToolset[None], model: str | None = None
+) -> Agent[None, TriageReport]:
     model_name = model or os.getenv("AGENT_MODEL", DEFAULT_MODEL)
     return Agent(
         f"anthropic:{model_name}",
         instructions=SYSTEM_PROMPT,
         output_type=TriageReport,
-        toolsets=[toolset],
+        toolsets=[toolset.filtered(_is_allowed)],
     )
 
 
