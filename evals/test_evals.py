@@ -5,6 +5,7 @@ Each scenario gets (1) deterministic checks on the PromQL/LogQL the agent actual
 Costs API credits: `uv run pytest evals/`.
 """
 
+import json
 import os
 import re
 from pathlib import Path
@@ -26,6 +27,17 @@ load_dotenv()
 
 JUDGE_MODEL = "claude-haiku-5-5"
 MIN_SCORE = 4
+# Metric names the fake Prometheus knows about (what the demo-app and kube integration export).
+KNOWN_METRICS = [
+    "http_server_duration_milliseconds_count",
+    "http_server_duration_milliseconds_bucket",
+    "kube_pod_container_status_restarts_total",
+    "kube_pod_container_status_waiting_reason",
+    "container_memory_working_set_bytes",
+    "container_cpu_cfs_throttled_periods_total",
+    "node_filesystem_avail_bytes",
+    "coredns_dns_responses_total",
+]
 SCENARIOS: list[dict[str, Any]] = yaml.safe_load(
     (Path(__file__).parent / "scenarios.yaml").read_text()
 )["scenarios"]
@@ -79,6 +91,15 @@ def fake_grafana(scenario: dict[str, Any], rec: Recorder) -> FastMCP:
         """Run a LogQL query against a Loki datasource and return log lines."""
         rec.logql.append(logql)
         return _replay(scenario["loki"], logql)
+
+    @server.tool
+    def list_prometheus_metric_names(
+        datasourceUid: str, regex: str | None = None, limit: int = 10, page: int = 1
+    ) -> str:
+        """List Prometheus metric names, optionally filtered by a regex (mirrors mcp-grafana)."""
+        names = [m for m in KNOWN_METRICS if regex is None or re.search(regex, m)]
+        start = (page - 1) * limit
+        return json.dumps(names[start : start + limit])
 
     return server
 
