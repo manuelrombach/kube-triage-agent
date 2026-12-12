@@ -9,6 +9,7 @@ from opentelemetry.trace import Status, StatusCode
 from pydantic_ai import RunContext
 from pydantic_ai.mcp import CallToolFunc, ToolResult
 from traceloop.sdk import Traceloop
+from traceloop.sdk.instruments import Instruments
 
 tracer = trace.get_tracer("kube-triage-agent")
 
@@ -16,7 +17,9 @@ tracer = trace.get_tracer("kube-triage-agent")
 def init_tracing() -> bool:
     """Initialise OpenLLMetry. Reads OTEL_EXPORTER_OTLP_ENDPOINT/HEADERS for the exporter.
 
-    Auto-instruments the Anthropic SDK (model, latency, token usage) and MCP.
+    Auto-instruments the Anthropic SDK (model, latency, token usage). The MCP instrumentor
+    is blocked: it targets `mcp.client.streamable_http.streamablehttp_client`, which the
+    installed `mcp` no longer exports, and our own `mcp.tool` spans cover MCP calls anyway.
     Returns False when no endpoint is configured (tracing disabled).
     """
     if not os.getenv("OTEL_EXPORTER_OTLP_ENDPOINT"):
@@ -26,6 +29,7 @@ def init_tracing() -> bool:
         exporter=OTLPSpanExporter(),
         disable_batch=False,
         telemetry_enabled=False,  # no usage telemetry to Traceloop
+        block_instruments={Instruments.MCP},
     )
     return True
 

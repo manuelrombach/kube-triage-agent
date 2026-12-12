@@ -21,7 +21,15 @@ Use the Grafana tools to investigate: find the Prometheus and Loki datasources, 
 for metrics (error rate, latency, restarts, memory) and LogQL for logs around the incident.
 Keep investigations short (at most ~6 tool calls). Base every claim on evidence you queried;
 include the exact PromQL/LogQL queries you ran. If evidence is insufficient, say so and lower
-confidence."""
+confidence.
+
+Known telemetry names (demo-app exports OpenTelemetry metrics and logs, it is NOT scraped
+via /metrics, so do not assume Prometheus-client names such as http_requests_total):
+- HTTP metrics: http_server_duration_milliseconds_count with labels service_name="demo-app"
+  and http_status_code (e.g. sum by (http_status_code) (rate(...)) for the 5xx ratio).
+- Logs: {service_name="demo-app"}; error lines carry error_type (e.g. ErrorSpike).
+If a metric query returns no series, call list_prometheus_metric_names with a regex to find
+the real name, then retry once. Do not guess repeatedly."""
 
 
 class TriageReport(BaseModel):
