@@ -6,7 +6,7 @@ scenarios:
   - id: oomkilled-after-rollout
     incident: "demo-app pods keep restarting since the 14:05 rollout"
     expected_root_cause: >-
-      The new release raised memory usage above the 128Mi container limit, so the kernel
+      The new release raised memory usage above the 256Mi container limit, so the kernel
       OOM-kills the container (OOMKilled, exit code 137) after every rollout.
     expected_fix: "Raise the memory limit or fix the memory leak/regression; roll back the release."
     expected_keywords: [[oom, memory], [limit]]
@@ -16,7 +16,7 @@ scenarios:
       - match: "restarts"
         output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k"},"value":[1733400000,"7"]}]}'
       - match: "memory"
-        output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k"},"value":[1733400000,"134217000"]},{"metric":{"series":"limit"},"value":[1733400000,"134217728"]}]}'
+        output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k"},"value":[1733400000,"268435000"]},{"metric":{"series":"limit"},"value":[1733400000,"268435456"]}]}'
     loki:
       - match: ".*"
         output: |

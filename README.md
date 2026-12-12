@@ -11,7 +11,7 @@ Autonomous incident triage for Kubernetes, with the agent itself fully observabl
 ```mermaid
 flowchart LR
     subgraph kind["kind cluster"]
-        app["demo-app (FastAPI)<br/>/oom, /simulate-error"]
+        app["demo-app (FastAPI)<br/>/oom, /error-spike, /simulate-error"]
         otel["OTel Collector"]
         app -- metrics + JSON logs --> otel
     end
@@ -53,7 +53,9 @@ terraform -chdir=infra/terraform apply
 # Run the agent against live data
 uv run python -m agent.main --incident "High 5xx error rate on demo-app"
 
-# Free unit tests / paid evals (~6 Haiku runs + 6 judge calls)
+# Lint, types, free unit tests / paid evals (~6 Haiku runs + 6 judge calls)
+uv run ruff check . && uv run ruff format --check .
+uv run mypy agent evals tests demo-app/app
 uv run pytest tests/
 uv run pytest evals/
 ```
@@ -86,11 +88,22 @@ export TF_VAR_grafana_service_account_token="$GRAFANA_SERVICE_ACCOUNT_TOKEN"
 terraform -chdir=infra/terraform init
 terraform -chdir=infra/terraform apply
 
-# 5. Chaos + triage: 20 x 500 on /simulate-error, wait 15 s, run the agent
-./scripts/run_demo.sh
+# 5. Chaos + triage (pick a failure mode)
+./scripts/run_demo.sh error-spike   # 60 s of 500s on /work, wait 15 s, run the agent (default)
+./scripts/run_demo.sh oom           # leak memory until OOMKilled, wait 45 s, run the agent
 ```
 
-Tear down with `kind delete cluster --name kube-triage`. The script honours `DEMO_APP_URL`, `DEMO_REQUESTS` and `DEMO_WAIT_SECONDS`.
+Tear down with `kind delete cluster --name kube-triage`. The script honours `DEMO_APP_URL`, `DEMO_REQUESTS`, `DEMO_WAIT_SECONDS`.
+
+### Failure modes (demo-app)
+
+| Endpoint | Effect |
+|---|---|
+| `GET /error-spike?duration_seconds=60` | For the next N seconds (max 300) `/work` returns 500 and logs errors. |
+| `GET /oom` | Leaks memory in a background thread until the 256Mi container limit kills the container (`OOMKilled`, exit 137). The pod then restarts. |
+| `GET /simulate-error` | Single request returns 500 with a structured error log. |
+
+`/oom` has a safety cap (`OOM_CAP_MB`, default 4096) so running it outside the cluster cannot exhaust a laptop's RAM.
 
 ## How the evals work
 
