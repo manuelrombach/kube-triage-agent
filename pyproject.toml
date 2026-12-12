@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Autonomous Kubernetes incident triage agent with AI observability"
 requires-python = ">=3.12"
 dependencies = [
+    # Pinned to the fastmcp-slim range that pydantic-ai-slim[mcp] requires.
+    "fastmcp>=4.2.5,<4.2.6",
     "pydantic-ai-slim[anthropic,mcp]>=1.0",
     "python-dotenv>=1.0",
     "traceloop-sdk>=0.40",
@@ -26,7 +28,6 @@ dev = [
     "ruff>=0.6",
     "mypy>=1.11",
     "pytest-asyncio>=1.5.0",
-    "fastmcp>=4.2.5",
     "pyyaml>=6.0.4",
     "types-pyyaml>=6.0.12.20261122",
 ]

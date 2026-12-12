@@ -12,6 +12,8 @@ jobs:
           enable-cache: true
       - run: uv sync --all-extras --locked
       - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy agent evals tests demo-app/app
       - run: uv run pytest tests/ # mocked MCP/LLM, no API calls
 
   terraform:
