@@ -31,6 +31,8 @@ flowchart LR
 | `agent/` | Triage agent, MCP client setup, OpenTelemetry instrumentation |
 | `evals/` | Golden scenarios (`scenarios.yaml`), eval runner, PromQL/LogQL validator |
 | `tests/` | Fast unit tests (mocked MCP/LLM, no API spend) |
+| `infra/k8s/` | kind config and Kubernetes manifests for `demo-app` |
+| `scripts/` | `run_demo.sh` end-to-end chaos + triage demo |
 | `infra/terraform/` | Grafana dashboard + alert rule (`grafana/grafana` provider) |
 
 ## Quickstart
@@ -44,7 +46,7 @@ set -a; source .env; set +a
 
 # Dashboard + alert rule in Grafana Cloud
 export TF_VAR_grafana_url="$GRAFANA_URL"
-export TF_VAR_grafana_service_account_token="$GRAFANA_SERVICE_ACCOUNT_TOKEN"
+export TF_VAR_grafana_service_account_token="$GRAFANA_SERVICE_ACCOUNT_TOKEN_TERRAFORM"
 terraform -chdir=infra/terraform init
 terraform -chdir=infra/terraform apply
 
@@ -57,6 +59,38 @@ uv run pytest evals/
 ```
 
 Evals are skipped automatically when `ANTHROPIC_API_KEY` is unset. CI (`.github/workflows/ci.yml`) runs `ruff`, `pytest tests/` and `terraform validate` on every push – never the paid evals.
+
+## Local Kubernetes Quickstart (kind)
+
+Runs `demo-app` in a local [kind](https://kind.sigs.k8s.io/) cluster that ships metrics and logs straight to Grafana Cloud via OTLP, then triages the resulting incident. Prerequisites: Docker, `kind`, `kubectl`, Terraform, `uv`, and a filled-in `.env` (see Quickstart).
+
+```bash
+# 1. Cluster (NodePort 30080 -> http://localhost:8080)
+kind create cluster --config infra/k8s/kind-config.yaml
+
+# 2. Build the demo-app image and load it into the cluster
+docker build -t demo-app:latest demo-app/
+kind load docker-image demo-app:latest --name kube-triage
+
+# 3. OTLP credentials as a Secret, then deploy
+cp infra/k8s/secret.yaml.example infra/k8s/secret.yaml   # edit endpoint + header (gitignored)
+kubectl apply -f infra/k8s/secret.yaml
+kubectl apply -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
+kubectl rollout status deployment/demo-app
+curl localhost:8080/health
+
+# 4. Dashboard + alert rule in Grafana Cloud
+set -a; source .env; set +a
+export TF_VAR_grafana_url="$GRAFANA_URL"
+export TF_VAR_grafana_service_account_token="$GRAFANA_SERVICE_ACCOUNT_TOKEN"
+terraform -chdir=infra/terraform init
+terraform -chdir=infra/terraform apply
+
+# 5. Chaos + triage: 20 x 500 on /simulate-error, wait 15 s, run the agent
+./scripts/run_demo.sh
+```
+
+Tear down with `kind delete cluster --name kube-triage`. The script honours `DEMO_APP_URL`, `DEMO_REQUESTS` and `DEMO_WAIT_SECONDS`.
 
 ## How the evals work
 

@@ -24,3 +24,6 @@ crash.log
 .idea/
 .vscode/
 .DS_Store
+
+# Kubernetes
+infra/k8s/secret.yaml
