@@ -1,0 +1,124 @@
+# Golden dataset: each scenario replays canned mcp-grafana tool outputs.
+# `prometheus` / `loki` rules: the first rule whose regex `match` hits the agent's query wins;
+# otherwise the tool returns an empty result. `expected_keywords`: any-of groups used for a cheap
+# sanity check next to the LLM judge (every group must have at least one hit in the root cause).
+scenarios:
+  - id: oomkilled-after-rollout
+    incident: "demo-app pods keep restarting since the 14:05 rollout"
+    expected_root_cause: >-
+      The new release raised memory usage above the 128Mi container limit, so the kernel
+      OOM-kills the container (OOMKilled, exit code 137) after every rollout.
+    expected_fix: "Raise the memory limit or fix the memory leak/regression; roll back the release."
+    expected_keywords: [[oom, memory], [limit]]
+    prometheus:
+      - match: "terminated_reason|OOMKilled"
+        output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k","reason":"OOMKilled"},"value":[1733400000,"1"]}]}'
+      - match: "restarts"
+        output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k"},"value":[1733400000,"7"]}]}'
+      - match: "memory"
+        output: '{"result":[{"metric":{"pod":"demo-app-7d9f-x2k"},"value":[1733400000,"134217000"]},{"metric":{"series":"limit"},"value":[1733400000,"134217728"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          14:05:02 demo-app  INFO  starting release v1.4.0 (cache_size=unbounded)
+          14:07:41 kubelet   WARN  Container demo-app exceeded memory limit; exit code 137 (OOMKilled)
+          14:07:42 kubelet   INFO  Back-off restarting failed container demo-app
+
+  - id: http-500-db-pool-exhaustion
+    incident: "High 5xx error rate on demo-app checkout endpoint"
+    expected_root_cause: >-
+      The database connection pool is exhausted (all connections in use, requests time out
+      waiting for a connection), causing HTTP 500s on endpoints that hit the database.
+    expected_fix: "Increase pool size / fix connection leaks, add timeouts, check slow queries."
+    expected_keywords: [[pool, connection]]
+    prometheus:
+      - match: "5.."
+        output: '{"result":[{"metric":{"path":"/checkout"},"value":[1733400000,"0.42"]}]}'
+      - match: "pool|connections"
+        output: '{"result":[{"metric":{"state":"in_use"},"value":[1733400000,"20"]},{"metric":{"state":"max"},"value":[1733400000,"20"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          {"level":"error","path":"/checkout","msg":"QueuePool limit of size 20 overflow 0 reached, connection timed out, timeout 30.00"}
+          {"level":"error","path":"/checkout","msg":"sqlalchemy.exc.TimeoutError: connection pool exhausted"}
+
+  - id: cpu-throttling
+    incident: "p95 latency of demo-app tripled, but no errors and no restarts"
+    expected_root_cause: >-
+      The container is heavily CPU-throttled because its CPU limit (200m) is too low for the
+      load; CFS throttling adds latency.
+    expected_fix: "Raise or remove the CPU limit, or scale out replicas / use an HPA."
+    expected_keywords: [[throttl], [cpu]]
+    prometheus:
+      - match: "throttled"
+        output: '{"result":[{"metric":{"pod":"demo-app-5c8b-q7p"},"value":[1733400000,"0.87"]}]}'
+      - match: "cpu_usage|cpu"
+        output: '{"result":[{"metric":{"pod":"demo-app-5c8b-q7p"},"value":[1733400000,"0.199"]},{"metric":{"series":"limit_cores"},"value":[1733400000,"0.2"]}]}'
+      - match: "duration"
+        output: '{"result":[{"value":[1733400000,"1.9"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          {"level":"info","path":"/work","status":200,"duration_ms":1874.2}
+          {"level":"info","path":"/work","status":200,"duration_ms":1921.7}
+
+  - id: crashloopbackoff-bad-config
+    incident: "New deployment of demo-app is stuck in CrashLoopBackOff"
+    expected_root_cause: >-
+      The container crashes on startup because a required environment variable / config value
+      (DATABASE_URL) is missing, so the process exits with code 1 immediately.
+    expected_fix: "Add the missing env var/secret to the Deployment and redeploy."
+    expected_keywords: [[env, config, database_url, missing]]
+    prometheus:
+      - match: "waiting_reason|CrashLoopBackOff"
+        output: '{"result":[{"metric":{"pod":"demo-app-6f7d-m4n","reason":"CrashLoopBackOff"},"value":[1733400000,"1"]}]}'
+      - match: "restarts"
+        output: '{"result":[{"metric":{"pod":"demo-app-6f7d-m4n"},"value":[1733400000,"12"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          Traceback (most recent call last):
+            File "/app/main.py", line 8, in <module>
+              DATABASE_URL = os.environ["DATABASE_URL"]
+          KeyError: 'DATABASE_URL'
+          container exited with code 1
+
+  - id: coredns-resolution-failures
+    incident: "demo-app logs show intermittent 'Temporary failure in name resolution'"
+    expected_root_cause: >-
+      CoreDNS is failing/overloaded (SERVFAIL responses, pods not ready), so in-cluster
+      DNS lookups from demo-app fail intermittently.
+    expected_fix: "Check CoreDNS pods and upstream resolvers; scale CoreDNS or fix its config."
+    expected_keywords: [[dns, coredns]]
+    prometheus:
+      - match: "coredns.*SERVFAIL|rcode|SERVFAIL"
+        output: '{"result":[{"metric":{"rcode":"SERVFAIL"},"value":[1733400000,"35.2"]}]}'
+      - match: "coredns|dns"
+        output: '{"result":[{"metric":{"rcode":"NOERROR"},"value":[1733400000,"4.1"]}]}'
+      - match: "kube_pod_status_ready|ready"
+        output: '{"result":[{"metric":{"pod":"coredns-5d78-abc"},"value":[1733400000,"0"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          [ERROR] plugin/errors: 2 api.example.com. A: read udp 10.244.0.3:41234->10.96.0.1:53: i/o timeout
+          [ERROR] plugin/errors: 2 db.internal. A: SERVFAIL
+          demo-app: socket.gaierror: [Errno -3] Temporary failure in name resolution
+
+  - id: node-disk-pressure
+    incident: "Pods on node kind-worker are being evicted and rescheduled"
+    expected_root_cause: >-
+      The node is under DiskPressure: the filesystem is almost full (over 90% used), so the
+      kubelet evicts pods to reclaim disk.
+    expected_fix: "Free disk (prune images, rotate logs), enlarge the volume, set ephemeral-storage limits."
+    expected_keywords: [[disk], [evict, pressure, full]]
+    prometheus:
+      - match: "DiskPressure|node_condition|kube_node_status_condition"
+        output: '{"result":[{"metric":{"node":"kind-worker","condition":"DiskPressure","status":"true"},"value":[1733400000,"1"]}]}'
+      - match: "filesystem|disk"
+        output: '{"result":[{"metric":{"instance":"kind-worker","mountpoint":"/"},"value":[1733400000,"0.94"]}]}'
+    loki:
+      - match: ".*"
+        output: |
+          kubelet  WARN  eviction_manager: attempting to reclaim ephemeral-storage
+          kubelet  WARN  eviction_manager: pods ranked for eviction: demo-app-7d9f-x2k
+          kubelet  ERROR eviction_manager: node has condition DiskPressure; imagefs available 4%
