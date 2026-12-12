@@ -12,16 +12,22 @@ Autonomous incident triage for Kubernetes, with the agent itself fully observabl
 flowchart LR
     subgraph kind["kind cluster"]
         app["demo-app (FastAPI)<br/>/oom, /error-spike, /simulate-error"]
-        otel["OTel Collector"]
-        app -- metrics + JSON logs --> otel
+        ksm["kube-state-metrics<br/>restarts, waiting reasons"]
+        cadvisor["kubelet cAdvisor<br/>container memory, CPU"]
+        alloy["Grafana Alloy<br/>(OTel collector stage)"]
+        app -- "OTLP metrics + logs" --> alloy
+        ksm -- scrape --> alloy
+        cadvisor -- scrape --> alloy
     end
-    otel --> gc[("Grafana Cloud<br/>Prometheus · Loki · Tempo")]
+    alloy -- "OTLP/HTTP (auth from Secret)" --> gc[("Grafana Cloud<br/>Prometheus · Loki · Tempo")]
     alert["Alert rule<br/>(Terraform)"] -. fires .-> gc
     agent["Triage agent<br/>pydantic-ai + Claude Haiku"] -- stdio --> mcp["mcp-grafana"]
     mcp -- PromQL / LogQL --> gc
     agent -- "LLM / tool spans (OpenLLMetry)" --> gc
     evals["pytest evals<br/>mocked MCP + LLM judge"] -- runs --> agent
 ```
+
+The agent runs on your machine and exports its own traces straight to Grafana Cloud. Only the cluster telemetry goes through Alloy.
 
 ## Repository layout
 
@@ -32,6 +38,7 @@ flowchart LR
 | `evals/` | Golden scenarios (`scenarios.yaml`), eval runner, PromQL/LogQL validator |
 | `tests/` | Fast unit tests (mocked MCP/LLM, no API spend) |
 | `infra/k8s/` | kind config and Kubernetes manifests for `demo-app` |
+| `infra/otel-collector/` | Grafana Alloy (the OTel collector stage): Helm values and the Grafana Cloud credentials Secret |
 | `scripts/` | `run_demo.sh` end-to-end chaos + triage demo |
 | `infra/terraform/` | Grafana dashboard + alert rule (`grafana/grafana` provider) |
 
@@ -64,7 +71,7 @@ Evals are skipped automatically when `ANTHROPIC_API_KEY` is unset. CI (`.github/
 
 ## Local Kubernetes Quickstart (kind)
 
-Runs `demo-app` in a local [kind](https://kind.sigs.k8s.io/) cluster that ships metrics and logs straight to Grafana Cloud via OTLP, then triages the resulting incident. Prerequisites: Docker, `kind`, `kubectl`, Terraform, `uv`, and a filled-in `.env` (see Quickstart).
+Runs `demo-app` in a local [kind](https://kind.sigs.k8s.io/) cluster. `demo-app` sends OTLP to Grafana Alloy in the `monitoring` namespace, which also scrapes kube-state-metrics and cAdvisor, then forwards everything to Grafana Cloud. Prerequisites: Docker, `kind`, `kubectl`, Helm, Terraform, `uv`, and a filled-in `.env` (see Quickstart).
 
 ```bash
 # 1. Cluster (NodePort 30080 -> http://localhost:8080)
@@ -74,21 +81,28 @@ kind create cluster --config infra/k8s/kind-config.yaml
 docker build -t demo-app:latest demo-app/
 kind load docker-image demo-app:latest --name kube-triage
 
-# 3. OTLP credentials as a Secret, then deploy
-cp infra/k8s/secret.yaml.example infra/k8s/secret.yaml   # edit endpoint + header (gitignored)
-kubectl apply -f infra/k8s/secret.yaml
+# 3. Collector stage (namespace monitoring): Grafana Cloud credentials, kube-state-metrics, Alloy
+kubectl create namespace monitoring
+cp infra/otel-collector/secret.yaml.example infra/otel-collector/secret.yaml   # fill in (gitignored)
+kubectl apply -f infra/otel-collector/secret.yaml
+helm repo add prometheus-community https://prometheus-community.github.io/helm-charts
+helm repo add grafana https://grafana.github.io/helm-charts
+helm upgrade --install kube-state-metrics prometheus-community/kube-state-metrics --version 9.2.0 -n monitoring
+helm upgrade --install alloy grafana/alloy --version 1.16.1 -n monitoring -f infra/otel-collector/alloy-values.yaml
+
+# 4. Deploy demo-app (sends OTLP to alloy.monitoring:4318)
 kubectl apply -f infra/k8s/deployment.yaml -f infra/k8s/service.yaml
 kubectl rollout status deployment/demo-app
 curl localhost:8080/health
 
-# 4. Dashboard + alert rule in Grafana Cloud
+# 5. Dashboard + alert rule in Grafana Cloud
 set -a; source .env; set +a
 export TF_VAR_grafana_url="$GRAFANA_URL"
 export TF_VAR_grafana_service_account_token="$GRAFANA_SERVICE_ACCOUNT_TOKEN"
 terraform -chdir=infra/terraform init
 terraform -chdir=infra/terraform apply
 
-# 5. Chaos + triage (pick a failure mode)
+# 6. Chaos + triage (pick a failure mode)
 ./scripts/run_demo.sh error-spike   # 60 s of 500s on /work, wait 15 s, run the agent (default)
 ./scripts/run_demo.sh oom           # leak memory until OOMKilled, wait 45 s, run the agent
 ```

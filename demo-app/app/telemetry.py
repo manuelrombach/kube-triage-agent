@@ -1,8 +1,8 @@
-"""OpenTelemetry setup: metrics + logs exported via OTLP/HTTP (Grafana Cloud).
+"""OpenTelemetry setup: metrics + logs exported via OTLP/HTTP.
 
-Endpoint and credentials come from the standard env vars
-`OTEL_EXPORTER_OTLP_ENDPOINT` / `OTEL_EXPORTER_OTLP_HEADERS`. Without an endpoint,
-telemetry is disabled so local runs and tests need no network.
+The endpoint comes from `OTEL_EXPORTER_OTLP_ENDPOINT`. In the cluster this is the in-cluster
+collector (Grafana Alloy, `alloy.monitoring:4318`), which holds the Grafana Cloud credentials.
+Without an endpoint, telemetry is disabled so local runs and tests need no network.
 """
 
 import logging

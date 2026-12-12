@@ -27,3 +27,4 @@ crash.log
 
 # Kubernetes
 infra/k8s/secret.yaml
+infra/otel-collector/secret.yaml

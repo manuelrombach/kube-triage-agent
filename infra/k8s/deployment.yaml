@@ -27,17 +27,9 @@ spec:
               value: http/protobuf
             - name: LOG_LEVEL
               value: INFO
-            # OTLP endpoint + auth header come from the Secret (see secret.yaml.example)
+            # Send OTLP to the in-cluster collector (Grafana Alloy); it holds the Grafana Cloud auth.
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
-              valueFrom:
-                secretKeyRef:
-                  name: grafana-cloud-otlp
-                  key: OTEL_EXPORTER_OTLP_ENDPOINT
-            - name: OTEL_EXPORTER_OTLP_HEADERS
-              valueFrom:
-                secretKeyRef:
-                  name: grafana-cloud-otlp
-                  key: OTEL_EXPORTER_OTLP_HEADERS
+              value: http://alloy.monitoring.svc.cluster.local:4318
           readinessProbe:
             httpGet:
               path: /health

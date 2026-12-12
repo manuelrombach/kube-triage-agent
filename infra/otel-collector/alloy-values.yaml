@@ -1,0 +1,88 @@
+# Grafana Alloy = the OpenTelemetry collector stage between the cluster and Grafana Cloud.
+# Install (see README):
+#   helm upgrade --install alloy grafana/alloy --version 1.16.1 -n monitoring \
+#     -f infra/otel-collector/alloy-values.yaml
+controller:
+  type: deployment
+
+alloy:
+  # Grafana Cloud endpoint + auth come from the grafana-cloud-otlp Secret (secret.yaml.example).
+  envFrom:
+    - secretRef:
+        name: grafana-cloud-otlp
+  extraPorts:
+    - name: otlp-grpc
+      port: 4317
+      targetPort: 4317
+      protocol: TCP
+    - name: otlp-http
+      port: 4318
+      targetPort: 4318
+      protocol: TCP
+  enableReporting: false  # no anonymous usage statistics sent to Grafana Labs
+  configMap:
+    create: true
+    content: |
+      // 1. Receive OTLP from demo-app (metrics + logs). In-cluster endpoint: alloy.monitoring:4318
+      otelcol.receiver.otlp "apps" {
+        grpc {
+          endpoint = "0.0.0.0:4317"
+        }
+        http {
+          endpoint = "0.0.0.0:4318"
+        }
+        output {
+          metrics = [otelcol.processor.batch.default.input]
+          logs    = [otelcol.processor.batch.default.input]
+          traces  = [otelcol.processor.batch.default.input]
+        }
+      }
+
+      // 2. Scrape kube-state-metrics (restart counts, waiting reasons) and the kubelet's
+      //    cAdvisor endpoint (container memory and CPU). Both are converted to OTLP.
+      prometheus.scrape "kube_state_metrics" {
+        job_name   = "kube-state-metrics"
+        targets    = [{"__address__" = "kube-state-metrics.monitoring.svc.cluster.local:8080"}]
+        forward_to = [otelcol.receiver.prometheus.default.receiver]
+      }
+
+      discovery.kubernetes "nodes" {
+        role = "node"
+      }
+
+      prometheus.scrape "cadvisor" {
+        job_name          = "cadvisor"
+        targets           = discovery.kubernetes.nodes.targets
+        scheme            = "https"
+        metrics_path      = "/metrics/cadvisor"
+        bearer_token_file = "/var/run/secrets/kubernetes.io/serviceaccount/token"
+        // kind's kubelet serves a self-signed certificate (local cluster only).
+        tls_config {
+          insecure_skip_verify = true
+        }
+        forward_to = [otelcol.receiver.prometheus.default.receiver]
+      }
+
+      otelcol.receiver.prometheus "default" {
+        output {
+          metrics = [otelcol.processor.batch.default.input]
+        }
+      }
+
+      // 3. Batch, then export everything to Grafana Cloud over OTLP/HTTP.
+      otelcol.processor.batch "default" {
+        output {
+          metrics = [otelcol.exporter.otlphttp.grafana_cloud.input]
+          logs    = [otelcol.exporter.otlphttp.grafana_cloud.input]
+          traces  = [otelcol.exporter.otlphttp.grafana_cloud.input]
+        }
+      }
+
+      otelcol.exporter.otlphttp "grafana_cloud" {
+        client {
+          endpoint = sys.env("GRAFANA_CLOUD_OTLP_ENDPOINT")
+          headers = {
+            "Authorization" = sys.env("GRAFANA_CLOUD_OTLP_AUTH"),
+          }
+        }
+      }
