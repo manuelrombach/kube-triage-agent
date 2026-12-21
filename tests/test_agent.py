@@ -9,6 +9,7 @@ from pydantic_ai.messages import ModelMessage
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 
 from agent.main import TriageReport, build_agent, triage
+from agent.rag import Chunk
 from agent.telemetry import traced_tool_call
 
 FAKE_PROMQL = 'sum(rate(http_requests_total{status=~"5.."}[5m]))'
@@ -93,3 +94,32 @@ def test_allowed_tools_are_read_only() -> None:
     from agent.main import ALLOWED_TOOLS
 
     assert not [t for t in ALLOWED_TOOLS if "write" in t or t.startswith(("create_", "update_"))]
+
+
+async def test_search_runbooks_tool_is_called_and_traced(
+    agent: Agent[None, TriageReport],
+    spans: InMemorySpanExporter,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunk = Chunk(source="oom-killed.md", text="raise limit", score=0.9)
+    monkeypatch.setattr("agent.main.retrieve", lambda q: [chunk])
+
+    def llm(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        if len(messages) == 1:
+            return ModelResponse(parts=[ToolCallPart("search_runbooks", {"query": "OOM kill"})])
+        report = {
+            "root_cause": "OOMKilled",
+            "evidence": [],
+            "queries": [],
+            "remediation": "raise limit",
+            "sources": ["oom-killed.md"],
+            "confidence": 0.9,
+        }
+        return ModelResponse(parts=[ToolCallPart(info.output_tools[0].name, report)])
+
+    with agent.override(model=FunctionModel(llm)):
+        report = await triage(agent, "pods restarting")
+
+    assert report.sources == ["oom-killed.md"]
+    rag_span = next(s for s in spans.get_finished_spans() if s.name == "rag.search_runbooks")
+    assert rag_span.attributes["rag.query"] == "OOM kill"  # type: ignore[index]

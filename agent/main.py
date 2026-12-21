@@ -14,6 +14,7 @@ from pydantic_ai.mcp import MCPToolset
 from pydantic_ai.tools import ToolDefinition
 from pydantic_ai.toolsets import AbstractToolset
 
+from agent.rag import Chunk, retrieve
 from agent.telemetry import init_tracing, traced_tool_call, tracer
 
 DEFAULT_MODEL = "claude-haiku-5-5"  # cheap default, see CLAUDE.md cost guardrails
@@ -53,6 +54,11 @@ the real name, then retry once. If a log query returns nothing, call list_loki_l
 list_loki_label_values to find the real stream labels. Do not guess repeatedly.
 To see which alert fired, call alerting_rules_read with operation "list" and states ["firing"].
 
+Once the evidence points to a root cause, call search_runbooks once with a short description of
+that diagnosis. Base the remediation on the retrieved runbook text, and list the runbook file
+names you used in `sources`. Never cite a runbook you did not retrieve; leave `sources` empty
+if nothing relevant came back.
+
 Triage playbook (check in this order, stop when the evidence is clear):
 - Latency up but no 5xx and no restarts: check CPU throttling first
   (container_cpu_cfs_throttled_periods_total / container_cpu_cfs_periods_total), then
@@ -70,7 +76,10 @@ class TriageReport(BaseModel):
     root_cause: str = Field(description="Most likely root cause, one or two sentences")
     evidence: list[str] = Field(description="Observations from metrics/logs supporting it")
     queries: list[str] = Field(description="PromQL/LogQL queries that were executed")
-    remediation: str = Field(description="Recommended next step")
+    remediation: str = Field(description="Recommended next step, grounded in the runbook")
+    sources: list[str] = Field(
+        default_factory=list, description="Runbook file names the remediation is based on"
+    )
     confidence: float = Field(ge=0, le=1)
 
 
@@ -92,12 +101,23 @@ def build_agent(
     toolset: AbstractToolset[None], model: str | None = None
 ) -> Agent[None, TriageReport]:
     model_name = model or os.getenv("AGENT_MODEL", DEFAULT_MODEL)
-    return Agent(
+    agent = Agent(
         f"anthropic:{model_name}",
         instructions=SYSTEM_PROMPT,
         output_type=TriageReport,
         toolsets=[toolset.filtered(_is_allowed)],
     )
+
+    @agent.tool_plain
+    def search_runbooks(query: str) -> list[Chunk]:
+        """Find remediation runbooks matching a diagnosed failure mode (local vector search)."""
+        with tracer.start_as_current_span("rag.search_runbooks") as span:
+            span.set_attribute("rag.query", query)
+            chunks = retrieve(query)
+            span.set_attribute("rag.sources", [c.source for c in chunks])
+            return chunks
+
+    return agent
 
 
 async def triage(agent: Agent[None, TriageReport], incident: str) -> TriageReport:

@@ -20,6 +20,7 @@ from pydantic_ai import Agent
 from pydantic_ai.mcp import MCPToolset
 
 from agent.main import TriageReport, build_agent, triage
+from agent.rag import RUNBOOK_DIR
 from agent.telemetry import traced_tool_call
 from evals.promql_validate import logql_errors, promql_errors
 
@@ -186,7 +187,14 @@ async def test_scenario(scenario: dict[str, Any]) -> None:
     for group in scenario["expected_keywords"]:
         assert any(k in cause for k in group), f"root cause misses any of {group}: {cause!r}"
 
-    # 3. LLM-as-a-judge.
+    # 3. RAG grounding: cited runbooks exist (no invented sources) and include the right one.
+    known = {p.name for p in RUNBOOK_DIR.glob("*.md")}
+    assert set(report.sources) <= known, f"cites unknown runbooks: {report.sources}"
+    assert scenario["expected_runbook"] in report.sources, (
+        f"expected {scenario['expected_runbook']} in sources, got {report.sources}"
+    )
+
+    # 4. LLM-as-a-judge.
     prompt = (
         f"Incident: {scenario['incident']}\n"
         f"TRUE root cause: {scenario['expected_root_cause']}\n"
